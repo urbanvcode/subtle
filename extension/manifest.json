@@ -70,6 +70,9 @@
         "default": "Alt+Shift+U"
       },
       "description": "Catch me up: a short summary of the last few minutes"
+    },
+    "translate-page": {
+      "description": "Translate this page to English (again: show the original)"
     }
   }
 }

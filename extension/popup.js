@@ -721,6 +721,41 @@ async function init() {
     await chrome.runtime.sendMessage({ cmd: "catch-up", tabId: tab.id }).catch(() => {});
     window.close(); // the summary appears on the video
   };
+  // Page translation language: remembered per site, and as the default for new sites.
+  const pageHost = (() => { try { return new URL(tab.url).hostname.replace(/^www\./, ""); } catch { return ""; } })();
+  const pt = await chrome.storage.sync.get({ pageTarget: "en", pageTargets: {} });
+  fillSelect($("pageTarget"), TARGETS, pt.pageTargets[pageHost] || pt.pageTarget);
+  $("pageTarget").onchange = async () => {
+    const lang = $("pageTarget").value;
+    const cur = await chrome.storage.sync.get({ pageTargets: {} });
+    if (pageHost) cur.pageTargets[pageHost] = lang;
+    const keys = Object.keys(cur.pageTargets);   // keep the list small (sync storage has a size limit)
+    if (keys.length > 150) delete cur.pageTargets[keys[0]];
+    await chrome.storage.sync.set({ pageTarget: lang, pageTargets: cur.pageTargets }).catch(() => {});
+  };
+  // Auto-translate: everywhere, minus the sites switched off.
+  const at = await chrome.storage.sync.get({ autoTranslate: false, neverTranslate: [] });
+  const showNever = (on) => {
+    $("neverRow").classList.toggle("hidden", !on || !pageHost);
+    $("neverHost").textContent = pageHost;
+    $("autoTranslateSite").checked = !at.neverTranslate.includes(pageHost);
+  };
+  $("autoTranslate").checked = at.autoTranslate;
+  showNever(at.autoTranslate);
+  $("autoTranslate").onchange = async (e) => {
+    await chrome.storage.sync.set({ autoTranslate: e.target.checked }).catch(() => {});
+    showNever(e.target.checked);
+  };
+  $("autoTranslateSite").onchange = async (e) => {
+    const cur = (await chrome.storage.sync.get({ neverTranslate: [] })).neverTranslate.filter((h) => h !== pageHost);
+    if (!e.target.checked) cur.push(pageHost);
+    at.neverTranslate = cur.slice(-200);
+    await chrome.storage.sync.set({ neverTranslate: at.neverTranslate }).catch(() => {});
+  };
+  $("translatePage").onclick = async () => {
+    await chrome.runtime.sendMessage({ cmd: "translate-page", tabId: tab.id, lang: $("pageTarget").value }).catch(() => {});
+    window.close(); // progress shows on the page
+  };
   $("saveSubs").onclick = () => $("saveRow").classList.toggle("hidden");
   for (const b of document.querySelectorAll(".fmt")) b.onclick = () => saveSubtitles(b.dataset.fmt);
   initStyle();

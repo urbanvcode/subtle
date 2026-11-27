@@ -288,6 +288,12 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
         Save subtitles</button>
     </div>
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button id="translatePage" class="tool" style="flex:1" title="Translate this page with Subtle's translator, on this PC. Click again to see the original.">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/></svg>
+        Translate page to</button>
+      <select id="pageTarget" title="The language for this page. Remembered for this site." style="width:120px"></select>
+    </div>
     <div id="saveRow" class="saverow hidden">
       <span class="lbl">Format</span>
       <button class="fmt" data-fmt="srt">.srt</button>
@@ -298,6 +304,16 @@
       <span class="txt"><b>Auto-start when a video plays</b>
         <small>No click needed on most sites. Protected (DRM) players show ▶ on the icon: click it once.</small></span>
       <input id="autoStart" class="switch" type="checkbox" />
+    </label>
+    <label class="opt">
+      <span class="txt"><b>Auto-translate pages</b>
+        <small>Pages in another language are translated as they open, into the language picked above (per site).</small></span>
+      <input id="autoTranslate" class="switch" type="checkbox" />
+    </label>
+    <label class="opt hidden" id="neverRow">
+      <span class="txt"><b>…on <span id="neverHost"></span></b>
+        <small>Off: this site is never translated by itself.</small></span>
+      <input id="autoTranslateSite" class="switch" type="checkbox" />
     </label>
   </section>
   </div>

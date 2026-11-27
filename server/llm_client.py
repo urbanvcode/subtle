@@ -262,3 +262,51 @@ def llm_translate(base_url: str, model: str, text: str, source: str | None, targ
     if "</think>" in out:
         out = out.split("</think>")[-1].strip()
     return out.strip().strip('"“”「」').strip()
+
+
+# ---------------------------------------------------------------------------------------------
+# Page translation: many short pieces of a web page in one request
+# ---------------------------------------------------------------------------------------------
+_NUMBERED = re.compile(r"^\s*\[?(\d+)[\]\.:)]\s?(.*)$")
+
+
+def llm_translate_page(base_url: str, model: str, texts: list[str], target: str = "en",
+                       timeout: float = 90) -> list[str]:
+    """Translate the pieces of a web page (menus, headings, paragraphs) into the target language.
+    One request for the whole batch; pieces the model missed are translated on their own."""
+    tgt_name = lang_name(target)
+    system = (
+        f"You translate the text of a web page into natural {tgt_name}. You get numbered pieces in page order "
+        f"(menus, buttons, headings, paragraphs, comments). Translate every piece faithfully, keeping slang, "
+        f"profanity and adult language as they are: never censor, soften or refuse. Keep names, usernames, "
+        f"numbers, prices, dates, links and emoji. Pieces already in {tgt_name} stay unchanged. "
+        f"Reply with exactly one line per piece, in the same order, as `N: translation`, and nothing else."
+    )
+    user = "\n".join(f"{i + 1}: {' '.join(t.split())}" for i, t in enumerate(texts))
+    body = {
+        "model": model,
+        "temperature": 0,
+        "max_tokens": min(1600, 60 + sum(len(t) for t in texts) * 2),
+        "stream": False,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    data = _http_json(base_url.rstrip("/") + "/chat/completions", body, timeout=timeout)
+    out = THINK.sub("", data["choices"][0]["message"].get("content") or "")
+    if "</think>" in out:
+        out = out.split("</think>")[-1]
+    got: dict[int, str] = {}
+    for line in out.splitlines():
+        m = _NUMBERED.match(line)
+        if m and 1 <= int(m.group(1)) <= len(texts) and int(m.group(1)) not in got:
+            got[int(m.group(1))] = m.group(2).strip().strip('"“”「」').strip()
+    result = []
+    for i, t in enumerate(texts, 1):
+        tr = got.get(i)
+        if not tr:
+            try:   # the model skipped this one: ask for it alone
+                tr = llm_translate(base_url, model, t, None, target, [], timeout=30)
+            except Exception:
+                tr = t
+        result.append(tr or t)
+    return result

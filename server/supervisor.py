@@ -284,6 +284,27 @@ class Tab:
             log(f"[define] {type(e).__name__}: {e}")
             await self.send({"type": "define", "word": word, "error": f"Could not look it up ({type(e).__name__})."})
 
+    async def translate_page(self, msg: dict):
+        req = msg.get("id")
+        texts = [str(t)[:2000] for t in (msg.get("texts") or [])][:40]
+        target = str(msg.get("target") or "en").lower()[:8]
+        if not texts:
+            await self.send({"type": "page_tr", "id": req, "out": []})
+            return
+        try:
+            url, model_id, err = await self.sup.ensure_llm(str(msg.get("llm_model") or ""))
+            if err or not url:
+                await self.send({"type": "page_tr", "id": req, "error": err or "No translator model."})
+                return
+            self.sup.last_llm_use = time.monotonic()
+            async with self.sup.page_lock:     # one batch at a time: the translator has one slot
+                out = await asyncio.to_thread(llm_client.llm_translate_page, url, model_id, texts, target)
+            self.sup.last_llm_use = time.monotonic()
+            await self.send({"type": "page_tr", "id": req, "out": out})
+        except Exception as e:
+            log(f"[page] {type(e).__name__}: {e}")
+            await self.send({"type": "page_tr", "id": req, "error": f"The translator did not answer ({type(e).__name__})."})
+
     async def send(self, obj):
         async with self.send_lock:
             try:
@@ -334,6 +355,8 @@ class Tab:
                 elif kind == "update":          # the popup's "Update now"
                     await self.sup.update_now()
                     await self.send({"type": "update_started"})
+                elif kind == "translate_page":  # "Translate this page": pieces of a web page, in batches
+                    asyncio.create_task(self.translate_page(msg))
                 elif kind == "summary":         # "Catch me up"
                     self.summary_task = asyncio.create_task(self.summarize(float(msg.get("minutes") or 5)))
                 elif kind == "config":
@@ -462,6 +485,7 @@ class Supervisor:
         self.job = winutil.ChildJob()
         self.engine = Engine(self.job)
         self.llama = llm_runner.LlamaServer(log=log, job=self.job)
+        self.page_lock = asyncio.Lock()          # page translation: one batch at a time
         self.tabs: set[Tab] = set()
         self.panels: set = set()
         self.last_audio = 0.0

@@ -206,7 +206,7 @@ async function stop(byUser = true) {
   }
 }
 
-const ANSWERED = new Set(["start", "stop", "status", "am-i-active"]); // commands that get a response
+const ANSWERED = new Set(["start", "stop", "status", "am-i-active", "page-translate"]); // commands that get a response
 
 function handleMessage(msg, sender, sendResponse) {
   if (msg.target === "offscreen") return; // meant for the offscreen document
@@ -218,6 +218,9 @@ function handleMessage(msg, sender, sendResponse) {
         if (FIREFOX || !msg.streamId) await startElement(msg.tabId, null);
         else await start(msg.tabId, msg.streamId);
         sendResponse({ ok: true });
+        break;
+      case "translate-page": // the popup's "Translate this page"
+        await translatePage(msg.tabId, msg.lang);
         break;
       case "stop":
         await stop();
@@ -322,6 +325,9 @@ function handleMessage(msg, sender, sendResponse) {
       case "am-i-active":
         sendResponse({ active: !!sender.tab && sender.tab.id === state.tabId });
         break;
+      case "page-translate": // a batch of a page's text, from pagetr.js
+        sendResponse(await pageTranslate(msg.texts || [], msg.target || "en"));
+        break;
     }
   })();
   return ANSWERED.has(msg.cmd); // keep sendResponse alive for the async handler, only when it will answer
@@ -352,6 +358,109 @@ async function maybeReload(appVersion) {
   chrome.runtime.reload();
 }
 
+// ---- Translate this page -------------------------------------------------------------------
+// One connection to the Subtle app for page translation; pagetr.js sends batches through it.
+const NATIVE_HOST = "io.github.ddsaamir.subtle";
+let trSocket = null, trSeq = 0;
+const trWaiting = new Map();
+
+function trConnect() {
+  if (trSocket) return trSocket;
+  trSocket = (async () => {
+    const { serverUrl } = await chrome.storage.sync.get({ serverUrl: DEFAULTS.serverUrl });
+    const open = () => new Promise((resolve, reject) => {
+      const ws = new WebSocket(serverUrl);
+      const fail = () => reject(new Error("closed"));
+      ws.onerror = fail;
+      ws.onclose = () => {
+        trSocket = null;
+        for (const done of trWaiting.values()) done({ error: "The connection to Subtle closed." });
+        trWaiting.clear();
+        fail();
+      };
+      ws.onmessage = (e) => {
+        let m; try { m = JSON.parse(e.data); } catch { return; }
+        if (m.type === "ready") resolve(ws);
+        else if (m.type === "page_tr" && trWaiting.has(m.id)) { trWaiting.get(m.id)(m); trWaiting.delete(m.id); }
+      };
+    });
+    try { return await open(); } catch {}
+    // Subtle is not running: start it (its helper), then wait until it answers.
+    try { await chrome.runtime.sendNativeMessage(NATIVE_HOST, { cmd: "start" }); } catch {}
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 750));
+      try { return await open(); } catch {}
+    }
+    throw new Error("not running");
+  })();
+  trSocket.catch(() => { trSocket = null; });
+  return trSocket;
+}
+
+async function pageTranslate(texts, target = "en") {
+  let ws;
+  try { ws = await trConnect(); } catch { return { error: "Subtle is not running and could not be started." }; }
+  const id = ++trSeq;
+  const answer = new Promise((resolve) => {
+    trWaiting.set(id, resolve);
+    setTimeout(() => { if (trWaiting.delete(id)) resolve({ error: "The translator took too long." }); }, 120000);
+  });
+  ws.send(JSON.stringify({ type: "translate_page", id, texts, target }));
+  const r = await answer;
+  return r.error ? { error: r.error } : { out: r.out || [] };
+}
+
+// The language for a page: chosen for that site before, else the last one chosen, else English.
+async function pageLanguage(url) {
+  const { pageTarget = "en", pageTargets = {} } = await chrome.storage.sync.get(["pageTarget", "pageTargets"]);
+  let host = "";
+  try { host = new URL(url).hostname.replace(/^www\./, ""); } catch {}
+  return pageTargets[host] || pageTarget;
+}
+
+async function translatePage(tabId, lang, auto = false) {
+  // Put into the page (and its frames) only now. Again with the same language: translation <-> original.
+  if (!lang) lang = await pageLanguage((await chrome.tabs.get(tabId).catch(() => ({}))).url || "");
+  const target = { tabId, allFrames: true };
+  const pageLang = ((await chrome.tabs.detectLanguage(tabId).catch(() => "und")) || "und").split("-")[0];
+  await chrome.scripting.executeScript({ target, func: (l, p, a) => { window.__subtlePageTrTarget = l; window.__subtlePageLang = p; window.__subtlePageAuto = a; },
+    args: [lang, pageLang, auto] }).catch(() => {});
+  await chrome.scripting.executeScript({ target, files: ["pagetr.js"] }).catch(() => {});
+}
+
+// Auto-translate: a page in another language than the one wanted for its site is translated when it
+// finishes loading, when you switch to its tab (tabs opened earlier), and when the switch is turned on.
+async function autoTranslateTab(tab) {
+  if (!tab || tab.status !== "complete" || tab.discarded || !/^https?:/.test(tab.url || "")) return;
+  const { autoTranslate = false, neverTranslate = [] } = await chrome.storage.sync.get(["autoTranslate", "neverTranslate"]);
+  if (!autoTranslate) return;
+  let host = "";
+  try { host = new URL(tab.url).hostname.replace(/^www\./, ""); } catch { return; }
+  if (neverTranslate.includes(host)) return;
+  const lang = await pageLanguage(tab.url);
+  // The page script decides from the text on the page (the browser's tab guess is often "unknown" right
+  // after a load, or stale after the site changed its content) and stays quiet if it is already in `lang`.
+  // Already in this tab: translating, or switched to the original by the user = leave it; waiting because
+  // the page was in your language = look again (the site may show other content now).
+  const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id },
+    func: () => window.__subtlePageTr ? (window.__subtlePageTr.recheck?.(), true) : false }).catch(() => []);
+  if (r?.result) return;
+  await translatePage(tab.id, lang, true);
+}
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.status === "complete") autoTranslateTab(tab);
+  // A site that moves to a new address without reloading (clicking into a post, next page): look again
+  // once the new content has had a moment to appear.
+  else if (info.url && tab.status === "complete") setTimeout(() => chrome.tabs.get(tabId).then(autoTranslateTab).catch(() => {}), 1500);
+});
+chrome.tabs.onActivated.addListener(({ tabId }) => chrome.tabs.get(tabId).then(autoTranslateTab).catch(() => {}));
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  // Turned on, or a site switched back on: translate the tabs on screen now.
+  if (area !== "sync" || !(changes.autoTranslate?.newValue || changes.neverTranslate)) return;
+  const tabs = await chrome.tabs.query({ active: true });   // the tab on screen in each window
+  tabs.forEach(autoTranslateTab);
+});
+
 // "Catch me up": the Subtle app summarises the last few minutes; the answer is shown on the video.
 async function catchUp(tabId) {
   const state = await getState();
@@ -370,6 +479,7 @@ async function catchUp(tabId) {
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (!tab) return;
   if (command === "catch-up") return catchUp(tab.id);
+  if (command === "translate-page") return translatePage(tab.id);
   if (command === "hide-subs" || command === "repeat-line") {
     const state = await getState();
     const target = state.tabId ?? tab.id;
