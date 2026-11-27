@@ -325,6 +325,12 @@ function handleMessage(msg, sender, sendResponse) {
       case "am-i-active":
         sendResponse({ active: !!sender.tab && sender.tab.id === state.tabId });
         break;
+      case "page-keep": // pagetr.js: "Show original" = stop following this tab, "Show translation" = follow again
+        if (sender.tab && sender.frameId === 0) {
+          if (msg.lang) await chrome.storage.session.set({ ["keepTr" + sender.tab.id]: msg.lang });
+          else await chrome.storage.session.remove("keepTr" + sender.tab.id);
+        }
+        break;
       case "page-translate": // a batch of a page's text, from pagetr.js
         sendResponse(await pageTranslate(msg.texts || [], msg.target || "en"));
         break;
@@ -419,13 +425,17 @@ async function pageLanguage(url) {
 }
 
 async function translatePage(tabId, lang, auto = false) {
+  // Translated by hand: the tab keeps translating the pages you go on to (until "Show original" or closing it).
   // Put into the page (and its frames) only now. Again with the same language: translation <-> original.
   if (!lang) lang = await pageLanguage((await chrome.tabs.get(tabId).catch(() => ({}))).url || "");
   const target = { tabId, allFrames: true };
   const pageLang = ((await chrome.tabs.detectLanguage(tabId).catch(() => "und")) || "und").split("-")[0];
   await chrome.scripting.executeScript({ target, func: (l, p, a) => { window.__subtlePageTrTarget = l; window.__subtlePageLang = p; window.__subtlePageAuto = a; },
     args: [lang, pageLang, auto] }).catch(() => {});
+  // (already on this page: the click switches translation/original, and the page reports that itself)
+  const [was] = await chrome.scripting.executeScript({ target: { tabId }, func: () => !!window.__subtlePageTr }).catch(() => []);
   await chrome.scripting.executeScript({ target, files: ["pagetr.js"] }).catch(() => {});
+  if (!auto && !was?.result) await chrome.storage.session.set({ ["keepTr" + tabId]: lang });
 }
 
 // Auto-translate: a page in another language than the one wanted for its site is translated when it
@@ -433,11 +443,11 @@ async function translatePage(tabId, lang, auto = false) {
 async function autoTranslateTab(tab) {
   if (!tab || tab.status !== "complete" || tab.discarded || !/^https?:/.test(tab.url || "")) return;
   const { autoTranslate = false, neverTranslate = [] } = await chrome.storage.sync.get(["autoTranslate", "neverTranslate"]);
-  if (!autoTranslate) return;
+  const kept = (await chrome.storage.session.get("keepTr" + tab.id))["keepTr" + tab.id];   // translated by hand
   let host = "";
   try { host = new URL(tab.url).hostname.replace(/^www\./, ""); } catch { return; }
-  if (neverTranslate.includes(host)) return;
-  const lang = await pageLanguage(tab.url);
+  if (!kept && (!autoTranslate || neverTranslate.includes(host))) return;
+  const lang = kept || await pageLanguage(tab.url);
   // The page script decides from the text on the page (the browser's tab guess is often "unknown" right
   // after a load, or stale after the site changed its content) and stays quiet if it is already in `lang`.
   // Already in this tab: translating, or switched to the original by the user = leave it; waiting because
@@ -506,6 +516,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   toOffscreen({ cmd: "config", config: await serverConfig() }).catch(() => {});
 });
 
+chrome.tabs.onRemoved.addListener((tabId) => { chrome.storage.session.remove("keepTr" + tabId); });
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   needsClick.delete(tabId);
   userStopped.delete(tabId);

@@ -249,6 +249,8 @@
 
   function toggle() {
     showing = showing === "translation" ? "original" : "translation";
+    // "Show original" also stops this tab from translating the next pages; "Show translation" resumes it.
+    if (TOP) chrome.runtime.sendMessage({ cmd: "page-keep", lang: showing === "translation" ? lang : "" }).catch(() => {});
     for (const [it, v] of (showing === "original" ? original : translated)) setText(it, v);
     if (showing === "translation") pump();
     pill();
@@ -258,6 +260,7 @@
   function run(newLang) {
     if (newLang === lang) return toggle();
     lang = newLang;
+    if (TOP) chrome.runtime.sendMessage({ cmd: "page-keep", lang }).catch(() => {});
     for (const [it, v] of original) setText(it, v);
     const items = [...original.keys()];
     original.clear(); translated.clear(); cache = new Map(); queue.length = 0; pending.clear();
