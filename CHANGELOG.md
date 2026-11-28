@@ -5,6 +5,20 @@ the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-28
+
+### Added
+- **Translate page to** in the extension popup translates the web page you are on with Subtle's own
+  translator, on this PC. Click it again to see the original. The language is remembered per site, and
+  there is a keyboard shortcut you can set in the browser.
+- **Auto-translate pages** (a switch in the popup) translates pages in another language as they open, into
+  the language picked for that site; it can be turned off for single sites.
+- Translation covers what is on screen first and the rest as you scroll, new content as it appears, pages
+  that change without reloading, frames, placeholders, tooltips, picture descriptions and dropdown choices.
+  Text that is already in the wanted language is left alone.
+- A tab you translated by hand keeps translating the pages you go on to, until you press **Show original**
+  or close the tab (auto-translate need not be on).
+
 ## [0.15.0] - 2026-11-12
 
 ### Added
