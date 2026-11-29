@@ -5,6 +5,20 @@ the format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-11-29
+
+### Added
+- **A light on the Subtle icon** in the browser's toolbar shows what Subtle is doing: **red** = the Subtle app
+  isn't running, **yellow** = ready (standby), **blinking green** = starting (connecting, loading the model),
+  **green** = subtitles on. Hover the icon for the same in words.
+- **On/off switch** at the top of the extension popup. Off: Subtle does nothing (no subtitles, auto-start, page
+  translation or shortcuts), translated pages go back to the original, the Subtle app closes, and nothing
+  starts it again until you switch Subtle on. The icon turns grey while it is off.
+
+### Changed
+- The **ON** and **AUTO** badges on the icon are replaced by the light; the badge now only shows **!** for an
+  error and **▶** when a protected video needs one click.
+
 ## [0.16.0] - 2026-11-28
 
 ### Added

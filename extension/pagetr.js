@@ -290,7 +290,8 @@
     translateTitle();
     pill();
   }
-  window.__subtlePageTr = { run: (l) => started ? run(l) : (lang = l, start()), recheck: () => started || decide() };
+  window.__subtlePageTr = { run: (l) => started ? run(l) : (lang = l, start()), recheck: () => started || decide(),
+    off: () => { if (started && showing === "translation") toggle(); } };   // Subtle was switched off: the original
 
   // Which language is the page in? The text on it decides (the browser's own detector, on this PC);
   // the browser's tab guess is only a fallback (it is often "unknown" right after a page loads).

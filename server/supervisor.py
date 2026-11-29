@@ -355,6 +355,9 @@ class Tab:
                 elif kind == "update":          # the popup's "Update now"
                     await self.sup.update_now()
                     await self.send({"type": "update_started"})
+                elif kind == "quit":            # the extension was switched off: Subtle closes too
+                    log("[subtle] the extension was switched off: quitting")
+                    self.sup.loop.call_soon(self.sup.stop_event.set)
                 elif kind == "translate_page":  # "Translate this page": pieces of a web page, in batches
                     asyncio.create_task(self.translate_page(msg))
                 elif kind == "summary":         # "Catch me up"

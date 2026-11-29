@@ -61,8 +61,9 @@ async function setState(patch) {
   const state = (stateCache = { ...(await getState()), ...patch });
   await chrome.storage.session.set({ state });
   const on = state.tabId !== null;
-  const color = state.status === "error" ? "#d33" : state.status === "live" ? "#2a7" : "#888";
-  const text = on ? (state.status === "error" ? "!" : state.source === "element" ? "AUTO" : "ON") : "";
+  // the light on the icon shows starting / on; the badge is only for "!" (an error)
+  const color = "#d33";
+  const text = on && state.status === "error" ? "!" : "";
   await chrome.action.setBadgeText({ text });
   await chrome.action.setBadgeBackgroundColor({ color });
   if (on) {
@@ -71,8 +72,146 @@ async function setState(patch) {
     await chrome.action.setBadgeBackgroundColor({ tabId: state.tabId, color }).catch(() => {});
     await chrome.action.setTitle({ tabId: state.tabId, title: "Subtle" }).catch(() => {});
   }
+  if (state.status === "live") appUp = true;
+  updateLight();
   return state;
 }
+
+// ---- On / off, and the light on the toolbar icon ---------------------------------------------
+// Off: Subtle does nothing (no subtitles, auto-start, page translation or shortcuts, and it never starts the
+// app), and switching off closes the Subtle app. The light in the icon's corner:
+//   grey icon = switched off · red = the Subtle app isn't running · yellow = standby
+//   blinking green = starting (connecting, loading the model) · green = subtitles on
+let enabled = true;
+const enabledReady = chrome.storage.local.get({ enabled: true }).then((r) => { enabled = r.enabled !== false; });
+let appUp = null;              // is the Subtle app running? null = not known yet
+
+const LIGHTS = { red: "#e5484d", yellow: "#f5c518", green: "#2fbf71" };
+const iconBitmaps = {};
+let lightKey = "", blinkTimer = 0, blinkOn = true;
+
+async function iconBitmap(size) {
+  if (!iconBitmaps[size]) {
+    const blob = await (await fetch(chrome.runtime.getURL(`icons/icon${size}.png`))).blob();
+    iconBitmaps[size] = await createImageBitmap(blob);
+  }
+  return iconBitmaps[size];
+}
+
+async function drawIcon(light, grey) {
+  const imageData = {};
+  for (const size of [16, 32]) {
+    const c = new OffscreenCanvas(size, size);
+    const ctx = c.getContext("2d");
+    ctx.drawImage(await iconBitmap(size), 0, 0, size, size);
+    if (grey) {
+      const img = ctx.getImageData(0, 0, size, size), d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const y = 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2];
+        d[i] = d[i + 1] = d[i + 2] = y;
+        d[i + 3] *= 0.6;
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+    if (light) {
+      // top-right corner (the badge, "!" or "▶", sits bottom-right)
+      const r = size * 0.2, cx = size - r - 1, cy = r + 1;
+      ctx.beginPath(); ctx.arc(cx, cy, r + Math.max(1, size / 16), 0, Math.PI * 2);
+      ctx.fillStyle = "#15171c"; ctx.fill();
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = light; ctx.fill();
+    }
+    imageData[size] = ctx.getImageData(0, 0, size, size);
+  }
+  return imageData;
+}
+
+let iconChain = Promise.resolve();   // one icon change at a time, so they land in order
+function showIcon(light, grey, title) {
+  iconChain = iconChain.then(async () => {
+    const key = `${light}|${grey}`;
+    if (key !== lightKey) {
+      lightKey = key;
+      try { await chrome.action.setIcon({ imageData: await drawIcon(light, grey) }); } catch {}
+    }
+    await chrome.action.setTitle({ title }).catch(() => {});
+  });
+  return iconChain;
+}
+
+async function updateLight() {
+  await enabledReady;
+  const state = await getState();
+  const starting = enabled && state.tabId !== null && state.status === "connecting";
+  if (starting && !blinkTimer) {
+    blinkOn = true;
+    blinkTimer = setInterval(() => { blinkOn = !blinkOn; updateLight(); }, 600);
+  } else if (!starting && blinkTimer) {
+    clearInterval(blinkTimer);
+    blinkTimer = 0;
+  }
+  if (!enabled) return showIcon("", true, "Subtle is switched off");
+  if (state.tabId !== null) {
+    if (state.status === "error") return showIcon(LIGHTS.red, false, "Subtle: " + (state.detail || "error"));
+    if (starting) return showIcon(blinkOn ? LIGHTS.green : "", false, "Subtle: starting…");
+    return showIcon(LIGHTS.green, false, "Subtle: subtitles on");
+  }
+  if (appUp === false) return showIcon(LIGHTS.red, false, "Subtle: the Subtle app isn't running");
+  if (appUp === true) return showIcon(LIGHTS.yellow, false, "Subtle: ready");
+  return showIcon("", false, "Subtle");
+}
+
+// Is the Subtle app running? A tiny question to it on this PC (no answer = not running).
+async function checkApp() {
+  await enabledReady;
+  if (!enabled) return updateLight();
+  const { serverUrl } = await chrome.storage.sync.get({ serverUrl: DEFAULTS.serverUrl });
+  const url = serverUrl.replace(/^ws(s?):/, "http$1:").replace(/\/+$/, "") + "/api/ping";
+  try {
+    const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(2500) });
+    appUp = r.ok;
+  } catch {
+    appUp = false;
+  }
+  updateLight();
+}
+
+chrome.alarms.create("subtle-check", { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === "subtle-check") checkApp(); });
+chrome.runtime.onStartup.addListener(checkApp);
+chrome.runtime.onInstalled.addListener(checkApp);
+checkApp();
+
+async function switchedOff() {
+  if ((await getState()).tabId !== null) await stop(false);
+  if (trSocket) trSocket.then((ws) => ws.close()).catch(() => {});
+  // Translated pages go back to the original, and no tab keeps translating.
+  const all = await chrome.storage.session.get(null);
+  await chrome.storage.session.remove(Object.keys(all).filter((k) => k.startsWith("keepTr")));
+  for (const t of await chrome.tabs.query({})) {
+    chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, func: () => window.__subtlePageTr?.off?.() })
+      .catch(() => {});
+  }
+  // Close the Subtle app.
+  const { serverUrl } = await chrome.storage.sync.get({ serverUrl: DEFAULTS.serverUrl });
+  try {
+    const ws = new WebSocket(serverUrl);
+    ws.onmessage = (e) => {
+      try { if (JSON.parse(e.data).type === "ready") ws.send(JSON.stringify({ type: "quit" })); } catch {}
+      setTimeout(() => ws.close(), 500);
+    };
+    ws.onerror = () => {};
+  } catch {}
+  appUp = false;
+  updateLight();
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.enabled) return;
+  enabled = changes.enabled.newValue !== false;
+  if (enabled) checkApp();
+  else switchedOff();
+});
 
 // ---- auto-start ---------------------------------------------------------------------------
 const needsClick = new Set(); // tabs where in-page audio can't be read: they show the hint badge
@@ -207,11 +346,18 @@ async function stop(byUser = true) {
 }
 
 const ANSWERED = new Set(["start", "stop", "status", "am-i-active", "page-translate"]); // commands that get a response
+const OFF_IGNORED = new Set(["start", "translate-page", "page-translate", "auto-play", "catch-up"]);
 
 function handleMessage(msg, sender, sendResponse) {
   if (msg.target === "offscreen") return; // meant for the offscreen document
 
   (async () => {
+    await enabledReady;
+    if (!enabled && OFF_IGNORED.has(msg.cmd)) {   // switched off: nothing starts, nothing is translated
+      if (msg.cmd === "page-translate") sendResponse({ error: "Subtle is switched off." });
+      else if (ANSWERED.has(msg.cmd)) sendResponse({ ok: false, off: true });
+      return;
+    }
     const state = await getState();
     switch (msg.cmd) {
       case "start":
@@ -228,6 +374,7 @@ function handleMessage(msg, sender, sendResponse) {
         break;
       case "status":
         sendResponse(state);
+        checkApp();               // the popup is open: freshen the light
         break;
 
       // From the offscreen document
@@ -441,6 +588,8 @@ async function translatePage(tabId, lang, auto = false) {
 // Auto-translate: a page in another language than the one wanted for its site is translated when it
 // finishes loading, when you switch to its tab (tabs opened earlier), and when the switch is turned on.
 async function autoTranslateTab(tab) {
+  await enabledReady;
+  if (!enabled) return;
   if (!tab || tab.status !== "complete" || tab.discarded || !/^https?:/.test(tab.url || "")) return;
   const { autoTranslate = false, neverTranslate = [] } = await chrome.storage.sync.get(["autoTranslate", "neverTranslate"]);
   const kept = (await chrome.storage.session.get("keepTr" + tab.id))["keepTr" + tab.id];   // translated by hand
@@ -488,6 +637,8 @@ async function catchUp(tabId) {
 // Keyboard shortcuts. Alt+Shift+S counts as a user gesture, so capture can start from here.
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (!tab) return;
+  await enabledReady;
+  if (!enabled) return;
   if (command === "catch-up") return catchUp(tab.id);
   if (command === "translate-page") return translatePage(tab.id);
   if (command === "hide-subs" || command === "repeat-line") {

@@ -769,7 +769,27 @@ async function init() {
   renderMode();
   renderVersion();
   refreshStatus();
-  loadInfo();
+  // On / off: off = Subtle does nothing and the Subtle app is closed (see background.js)
+  const { enabled = true } = await chrome.storage.local.get("enabled");
+  renderPower(enabled);
+  $("power").onchange = (e) => setPower(e.target.checked);
+  $("powerOn").onclick = () => setPower(true);
+  if (enabled) loadInfo();
+}
+
+function renderPower(on) {
+  document.body.classList.toggle("off", !on);
+  $("offCard").classList.toggle("hidden", on);
+  $("power").checked = on;
+}
+
+async function setPower(on) {
+  await chrome.storage.local.set({ enabled: on }).catch(() => {});
+  renderPower(on);
+  if (on) {
+    refreshStatus();
+    loadInfo();
+  }
 }
 
 init();
